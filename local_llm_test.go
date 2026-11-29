@@ -7,37 +7,18 @@ import (
 )
 
 func TestBuildSummaryPromptUsesDefaultInstruction(t *testing.T) {
-	articles := []Article{
-		{Title: "First Article", FullText: "First body."},
-		{Title: "Second Article", FullText: "Second body."},
-	}
-
-	prompt := BuildSummaryPrompt("", articles)
-
-	if !strings.Contains(prompt, DefaultSummaryPrompt) {
-		t.Fatalf("prompt does not contain the default instruction")
-	}
-	for _, want := range []string{
-		"TITLE: First Article",
-		"First body.",
-		"TITLE: Second Article",
-		"Second body.",
-		"two hash marks and the article's exact title",
-		"Do not change, translate, or rephrase the title.",
-	} {
-		if !strings.Contains(prompt, want) {
-			t.Errorf("prompt is missing %q", want)
-		}
+	prompt := BuildSummaryPrompt("", Article{Title: "First Article", FullText: "First body."})
+	want := DefaultSummaryPrompt + "\n\nTitle: First Article\n\nFirst body.\n"
+	if prompt != want {
+		t.Fatalf("BuildSummaryPrompt() = %q, want %q", prompt, want)
 	}
 }
 
-func TestBuildSummaryPromptUsesCustomInstruction(t *testing.T) {
-	prompt := BuildSummaryPrompt("Summarize briefly.", []Article{{Title: "A", FullText: "B"}})
-	if !strings.Contains(prompt, "Summarize briefly.") {
-		t.Fatalf("prompt does not contain the custom instruction")
-	}
-	if strings.Contains(prompt, DefaultSummaryPrompt) {
-		t.Fatalf("prompt should not contain the default instruction when a custom one is set")
+func TestBuildSummaryPromptAddsNothingButTheArticle(t *testing.T) {
+	prompt := BuildSummaryPrompt("Summarize briefly.", Article{Title: "A", FullText: "B"})
+	want := "Summarize briefly.\n\nTitle: A\n\nB\n"
+	if prompt != want {
+		t.Fatalf("BuildSummaryPrompt() = %q, want %q", prompt, want)
 	}
 }
 
@@ -116,6 +97,14 @@ func TestSummaryFromAnswerExtractsBody(t *testing.T) {
 	plain := "First line of the summary.\nSecond line."
 	if got := summaryFromAnswer(plain); got != plain {
 		t.Fatalf("summaryFromAnswer() = %q, want the whole heading-less answer", got)
+	}
+}
+
+func TestSummaryFromAnswerKeepsSubheadings(t *testing.T) {
+	body := "Opening paragraph.\n\n### Key points\n- One\n- Two\n\n**Why it matters**\n\nClosing paragraph.\n\n---\n\nFinal note."
+	answer := "## Long Article\n\n" + body
+	if got := summaryFromAnswer(answer); got != body {
+		t.Fatalf("summaryFromAnswer() = %q, want the full body %q", got, body)
 	}
 }
 

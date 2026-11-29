@@ -1142,7 +1142,7 @@ func (a *App) StartAISummary() {
 	a.aiRunID++
 	runID := a.aiRunID
 
-	prompt := BuildSummaryPrompt(a.Settings.SummaryPrompt, []Article{*target})
+	prompt := BuildSummaryPrompt(a.Settings.SummaryPrompt, *target)
 	go func() {
 		if !LocalLLMHealthy() {
 			a.updateUI(func() {

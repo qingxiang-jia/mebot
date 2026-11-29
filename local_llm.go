@@ -86,11 +86,10 @@ type localAPIError struct {
 	Type    string `json:"type"`
 }
 
-// BuildSummaryPrompt combines the user's instruction with the article and a
-// strict output contract. The contract keeps the response parseable by the
-// existing pasted-summary parser. The caller passes one article at a time so
-// each request fits comfortably in the local model's context window.
-func BuildSummaryPrompt(instruction string, articles []Article) string {
+// BuildSummaryPrompt sends the user's own summary prompt from Settings,
+// followed by the one article to summarize. No output rules are added: the
+// prompt is entirely the user's to shape.
+func BuildSummaryPrompt(instruction string, article Article) string {
 	instruction = strings.TrimSpace(instruction)
 	if instruction == "" {
 		instruction = DefaultSummaryPrompt
@@ -99,28 +98,13 @@ func BuildSummaryPrompt(instruction string, articles []Article) string {
 	var sb strings.Builder
 	sb.WriteString(instruction)
 	sb.WriteString("\n\n")
-	sb.WriteString("Output format (follow exactly):\n")
-	sb.WriteString("- Return exactly one section for each article, in the order they appear below.\n")
-	sb.WriteString("- Start each section with a Markdown heading made of two hash marks and the article's exact title.\n")
-	sb.WriteString("- Put the summary text on the lines after that heading.\n")
-	sb.WriteString("- Do not change, translate, or rephrase the title.\n")
-	sb.WriteString("- Do not add a preamble, conclusion, commentary, or any extra headings.\n")
-	sb.WriteString("- Do not wrap the response in a code block.\n")
-	sb.WriteString("- Do not skip any article.\n\n")
-
-	for i, art := range articles {
-		title := strings.TrimSpace(art.Title)
-		if title == "" {
-			title = fmt.Sprintf("Untitled article %d", i+1)
-		}
-		sb.WriteString(fmt.Sprintf("--- ARTICLE %d ---\n", i+1))
-		sb.WriteString("TITLE: ")
+	if title := strings.TrimSpace(article.Title); title != "" {
+		sb.WriteString("Title: ")
 		sb.WriteString(title)
-		sb.WriteString("\nCONTENT:\n")
-		sb.WriteString(strings.TrimSpace(art.FullText))
 		sb.WriteString("\n\n")
 	}
-
+	sb.WriteString(strings.TrimSpace(article.FullText))
+	sb.WriteString("\n")
 	return sb.String()
 }
 
@@ -279,24 +263,20 @@ func parseLocalSSE(r io.Reader, onText func(string)) (LocalStreamResult, error) 
 }
 
 // summaryFromAnswer extracts the summary body from the model's single-section
-// Markdown response. If the model ignored the heading contract, the whole
-// answer is used rather than losing its first line to the heading parser.
+// Markdown response by dropping the leading title heading. Everything after
+// it is kept verbatim: long summaries often carry their own subheadings or
+// bold lead-ins, which the pasted-summary parser would treat as new sections
+// and cut away.
 func summaryFromAnswer(answer string) string {
-	answer = stripCodeFences(answer)
-	hasHeading := false
-	for _, line := range strings.Split(answer, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "#") {
-			hasHeading = true
-			break
+	s := strings.TrimLeft(stripCodeFences(answer), " \t\r\n")
+	if strings.HasPrefix(s, "#") {
+		nl := strings.IndexByte(s, '\n')
+		if nl < 0 {
+			return ""
 		}
+		s = s[nl+1:]
 	}
-	if hasHeading {
-		blocks := ParsePastedSummaries(answer)
-		if len(blocks) > 0 && strings.TrimSpace(blocks[0].Body) != "" {
-			return strings.TrimSpace(blocks[0].Body)
-		}
-	}
-	return strings.TrimSpace(answer)
+	return strings.TrimSpace(s)
 }
 
 // liveSummaryText trims the leading Markdown heading from a partially
