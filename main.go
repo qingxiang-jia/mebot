@@ -86,8 +86,7 @@ type App struct {
 	AISummaryRunning bool
 	AISummaryOutput  string
 	AISummaryError   string
-	LocalLLMPhase    string // off, checking, starting, ready, stopping, error
-	LocalLLMError    string
+	LocalLLMPhase    string // off, checking, ready
 	localLLMRunID    int
 	aiCancel         context.CancelFunc
 	aiRunID          int
@@ -1008,16 +1007,12 @@ func (a *App) updateUI(fn func()) {
 	a.win.Update(fn)
 }
 
-// RefreshLocalLLMStatus checks the local server without blocking the UI. It
-// leaves the current phase alone while the service is starting or stopping,
-// so a poll cannot overwrite an explicit action. The poll runs on a timer,
-// so it redraws only when the phase actually changes rather than rebuilding
-// the window every few seconds.
+// RefreshLocalLLMStatus checks whether the Local LLM app is running without
+// blocking the UI. mebot never starts or stops it: that app owns the model.
+// The poll runs on a timer, so it redraws only when the phase actually
+// changes rather than rebuilding the window every few seconds.
 func (a *App) RefreshLocalLLMStatus() {
 	mygo.RunOnMain(func() {
-		if a.LocalLLMPhase == "starting" || a.LocalLLMPhase == "stopping" {
-			return
-		}
 		a.localLLMRunID++
 		runID := a.localLLMRunID
 
@@ -1027,93 +1022,22 @@ func (a *App) RefreshLocalLLMStatus() {
 				if a.localLLMRunID != runID {
 					return
 				}
-				if a.LocalLLMPhase == "starting" || a.LocalLLMPhase == "stopping" {
-					return
-				}
 
-				changed := false
+				phase := "off"
 				if healthy {
-					if a.LocalLLMPhase != "ready" || a.LocalLLMError != "" {
-						a.LocalLLMPhase = "ready"
-						a.LocalLLMError = ""
-						changed = true
-					}
-				} else {
-					if a.LocalLLMPhase == "ready" {
-						a.clearSelectionExplanation()
-						changed = true
-					}
-					if a.LocalLLMPhase != "error" && a.LocalLLMPhase != "off" {
-						a.LocalLLMPhase = "off"
-						changed = true
-					}
+					phase = "ready"
 				}
+				changed := phase != a.LocalLLMPhase
+				if changed && a.LocalLLMPhase == "ready" {
+					a.clearSelectionExplanation()
+				}
+				a.LocalLLMPhase = phase
 				if changed && a.win != nil {
 					a.win.Invalidate()
 				}
 			})
 		}()
 	})
-}
-
-func (a *App) StartLocalLLM() {
-	if a.LocalLLMPhase == "starting" || a.LocalLLMPhase == "ready" {
-		return
-	}
-	a.localLLMRunID++
-	runID := a.localLLMRunID
-	a.LocalLLMPhase = "starting"
-	a.LocalLLMError = ""
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), localLLMStartTimeout)
-		defer cancel()
-		err := StartLocalLLMService(ctx)
-
-		a.updateUI(func() {
-			if a.localLLMRunID != runID {
-				return
-			}
-			if err != nil {
-				a.LocalLLMPhase = "error"
-				a.LocalLLMError = err.Error()
-				return
-			}
-			a.LocalLLMPhase = "ready"
-			a.LocalLLMError = ""
-		})
-	}()
-}
-
-func (a *App) StopLocalLLM() {
-	if a.LocalLLMPhase == "stopping" || a.LocalLLMPhase == "off" {
-		return
-	}
-	a.cancelArticleAISummary()
-	a.clearSelectionExplanation()
-	a.localLLMRunID++
-	runID := a.localLLMRunID
-	a.LocalLLMPhase = "stopping"
-	a.LocalLLMError = ""
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		err := StopLocalLLMService(ctx)
-
-		a.updateUI(func() {
-			if a.localLLMRunID != runID {
-				return
-			}
-			if err != nil {
-				a.LocalLLMPhase = "error"
-				a.LocalLLMError = err.Error()
-				return
-			}
-			a.LocalLLMPhase = "off"
-			a.LocalLLMError = ""
-		})
-	}()
 }
 
 func (a *App) StartAISummary() {
@@ -1126,7 +1050,7 @@ func (a *App) StartAISummary() {
 	}
 	a.clearSelectionExplanation()
 	if a.LocalLLMPhase != "ready" {
-		a.AISummaryError = "Turn on the local LLM first."
+		a.AISummaryError = "Open the Local LLM app first."
 		return
 	}
 
@@ -1153,7 +1077,7 @@ func (a *App) StartAISummary() {
 				a.AISummaryArticle = -1
 				a.AISummaryRunning = false
 				a.AISummaryOutput = ""
-				a.AISummaryError = "The local LLM is not running. Turn it on first."
+				a.AISummaryError = "The Local LLM app is not running. Open it first."
 				a.LocalLLMPhase = "off"
 			})
 			return
@@ -1305,8 +1229,8 @@ func main() {
 		app.win = win
 		app.RefreshLocalLLMStatus()
 
-		// Keep the toolbar's power indicator in step with the service. The
-		// server can shut itself down after its idle timeout.
+		// Keep the toolbar's status in step with the Local LLM app, which
+		// can be opened or quit at any time.
 		go func() {
 			ticker := time.NewTicker(5 * time.Second)
 			defer ticker.Stop()

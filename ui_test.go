@@ -211,8 +211,8 @@ func TestAISummaryButtonDisabledWhileLocalLLMChecks(t *testing.T) {
 }
 
 // TestToolbarHasLocalLLMButtonInsteadOfAISummary checks where the controls
-// live now: the toolbar powers the local model, and the AI Summary action
-// lives next to the summary preview toggle.
+// live now: the toolbar shows the local model's status, and the AI Summary
+// action lives next to the summary preview toggle.
 func TestToolbarHasLocalLLMButtonInsteadOfAISummary(t *testing.T) {
 	a := &App{
 		Projects:         []string{"One"},

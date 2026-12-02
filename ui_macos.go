@@ -28,7 +28,6 @@ var (
 
 	iconChevron = kit.Icon(`<path d="M6.5 9.5 12 15l5.5-5.5"/>`)
 	iconCheck   = kit.Icon(`<path d="M5 12.5 10 17.5 19 7"/>`)
-	iconPower   = kit.Icon(`<path d="M12 3v9"/><path d="M6.4 6.6a8 8 0 1 0 11.2 0"/>`)
 	iconSparkle = kit.Icon(`<path d="M12 2.8l2.2 7L21.2 12l-7 2.2L12 21.2l-2.2-7L2.8 12l7-2.2z"/>`)
 	iconClose   = kit.Icon(`<path d="M6 6l12 12M18 6 6 18"/>`)
 )
@@ -241,51 +240,32 @@ func toolbarButton(c *ui.Context, key, label string, icon *ui.SVG) bool {
 	return b.Clicked()
 }
 
+// renderLocalLLMButton shows whether the Local LLM app is running. It only
+// reports: that app chooses, loads and unloads the model. Clicking checks
+// again right away instead of waiting for the next poll.
 func (a *App) renderLocalLLMButton(c *ui.Context) {
 	t := c.Theme()
 	color := t.Danger
-	tip := "Turn On Local LLM"
+	tip := "Local LLM Is Off; Open the Local LLM App to Use AI"
 	label := "Local LLM"
-	busy := a.LocalLLMPhase == "checking" || a.LocalLLMPhase == "starting" || a.LocalLLMPhase == "stopping"
-
 	switch a.LocalLLMPhase {
 	case "ready":
 		color = t.Success
-		tip = "Turn Off Local LLM"
+		tip = "Local LLM Is On at " + LocalLLMBaseURL
 	case "checking":
 		color = t.Warning
 		tip = "Checking Local LLM Status"
 		label = "Checking…"
-	case "starting":
-		color = t.Warning
-		tip = "Local LLM Is Starting"
-		label = "Starting…"
-	case "stopping":
-		color = t.Warning
-		tip = "Local LLM Is Stopping"
-		label = "Stopping…"
-	case "error":
-		color = t.Danger
-		tip = "Local LLM Error; Click to Try Again"
-		label = "LLM Error"
 	}
 
-	button := ui.Button(c.Key("llm"), "").Tooltip(tip).Disabled(busy).
-		Height(apple.ControlHeight).Padding(0, 10).Shrink(0).Gap(6)
+	button := ui.Button(c.Key("llm"), "").Tooltip(tip).
+		Height(apple.ControlHeight).Padding(0, 10).Shrink(0).Gap(6).AlignItems(ui.Center)
 	button.Children(func() {
-		ui.Icon(c, iconPower).FontSize(14).TextColor(color)
+		ui.Row(c).Width(8).Height(8).Radius(4).Background(color)
 		ui.Text(c, label).FontSize(apple.FontBody).SingleLine()
 	})
-	if !button.Clicked() {
-		return
-	}
-	switch a.LocalLLMPhase {
-	case "ready":
-		a.StopLocalLLM()
-	case "checking", "starting", "stopping":
-		// The running action settles the state.
-	default:
-		a.StartLocalLLM()
+	if button.Clicked() {
+		a.RefreshLocalLLMStatus()
 	}
 }
 
@@ -575,7 +555,7 @@ func (a *App) renderSummaryColumn(c *ui.Context) {
 			} else {
 				aiTip := "Generate a summary for this article with Local AI"
 				if a.LocalLLMPhase != "ready" {
-					aiTip = "Turn on Local LLM to generate summaries"
+					aiTip = "Open the Local LLM app to generate summaries"
 				} else if current == nil {
 					aiTip = "Select an article to summarize"
 				}
@@ -936,7 +916,7 @@ func (a *App) settingsSheet(c *ui.Context) {
 	a.sheet(c, &a.ShowSettingsModal, 540, func(t *ui.Theme) {
 		a.sheetTitle(c, t, "Settings", "")
 		a.sheetRow(c, t, "Local AI",
-			fmt.Sprintf("%s · %s", DefaultLocalLLMModel, LocalLLMBaseURL), func() {})
+			"Local LLM app · "+LocalLLMBaseURL, func() {})
 		hairline(c, t)
 		ui.Column(c).FillWidth().Padding(apple.Space, 0).Gap(apple.Space).Children(func() {
 			row := ui.Row(c).FillWidth().AlignItems(ui.Center)

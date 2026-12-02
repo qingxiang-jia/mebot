@@ -8,25 +8,22 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 )
 
 const (
-	// LocalLLMBaseURL is the OpenAI-compatible endpoint exposed by the
-	// llama.cpp server from ~/Apps/qwen3.5.
+	// LocalLLMBaseURL is the OpenAI-compatible API of the Local LLM app
+	// (~/Code/local-llm). That app picks the model, loads it on the first
+	// request and owns the thinking switch; mebot only uses it.
 	LocalLLMBaseURL = "http://127.0.0.1:8081/v1"
-	// LocalLLMHealthURL is the server's health endpoint.
+	// LocalLLMHealthURL answers whenever the Local LLM app is running, even
+	// before it has loaded a model.
 	LocalLLMHealthURL = "http://127.0.0.1:8081/health"
-	// DefaultLocalLLMModel is the model name llama.cpp is serving. The
-	// server ignores the name, but OpenAI clients require one.
-	DefaultLocalLLMModel = "Qwen3.5-9B"
-
-	localLLMService      = "qwen35.service"
-	localLLMStartTimeout = 3 * time.Minute
+	// DefaultLocalLLMModel names the model in requests. The server serves
+	// whichever model the Local LLM app has chosen and ignores the name, but
+	// OpenAI clients require one.
+	DefaultLocalLLMModel = "local"
 )
 
 // localLLMHTTPClient talks to the local server directly. It deliberately
@@ -56,12 +53,11 @@ type LocalStreamResult struct {
 }
 
 type localChatRequest struct {
-	Model              string         `json:"model"`
-	Messages           []localMessage `json:"messages"`
-	Stream             bool           `json:"stream"`
-	MaxTokens          int            `json:"max_tokens,omitempty"`
-	Temperature        float64        `json:"temperature,omitempty"`
-	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"`
+	Model       string         `json:"model"`
+	Messages    []localMessage `json:"messages"`
+	Stream      bool           `json:"stream"`
+	MaxTokens   int            `json:"max_tokens,omitempty"`
+	Temperature float64        `json:"temperature,omitempty"`
 }
 
 type localMessage struct {
@@ -108,8 +104,7 @@ func BuildSummaryPrompt(instruction string, article Article) string {
 	return sb.String()
 }
 
-// LocalLLMHealthy reports whether the local llama.cpp server is accepting
-// requests.
+// LocalLLMHealthy reports whether the Local LLM app is accepting requests.
 func LocalLLMHealthy() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -128,8 +123,8 @@ func LocalLLMHealthy() bool {
 }
 
 // StreamLocalSummary sends one article prompt to the local model and streams
-// the summary back. Thinking is disabled per request; the 9B model is fast
-// enough for summaries without spending output tokens on a reasoning trace.
+// the summary back. Whether the model thinks first is up to the Local LLM
+// app's switch, which overrides any per-request setting.
 func StreamLocalSummary(
 	ctx context.Context,
 	prompt string,
@@ -141,9 +136,6 @@ func StreamLocalSummary(
 		Stream:      true,
 		MaxTokens:   4096,
 		Temperature: 0.2,
-		ChatTemplateKwargs: map[string]any{
-			"enable_thinking": false,
-		},
 	}
 
 	payload, err := json.Marshal(body)
@@ -164,7 +156,7 @@ func StreamLocalSummary(
 		if ctx.Err() == context.Canceled {
 			return LocalStreamResult{}, ctx.Err()
 		}
-		return LocalStreamResult{}, fmt.Errorf("could not reach the local AI service. Turn it on from the AI Summary dialog. (%w)", err)
+		return LocalStreamResult{}, fmt.Errorf("could not reach the local AI service. Open the Local LLM app. (%w)", err)
 	}
 	defer resp.Body.Close()
 
@@ -303,97 +295,6 @@ func liveSummaryText(partial string) string {
 		break
 	}
 	return s
-}
-
-// localQwenCLI returns the qwen launcher that starts and stops the server.
-// It prefers the copy on PATH and falls back to the standard install folder.
-func localQwenCLI() string {
-	if path, err := exec.LookPath("qwen"); err == nil {
-		return path
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	candidate := filepath.Join(home, "Apps", "qwen3.5", "bin", "qwen")
-	if _, err := os.Stat(candidate); err == nil {
-		return candidate
-	}
-	return ""
-}
-
-// StartLocalLLMService starts the on-demand Qwen service and waits until its
-// health endpoint answers. The server holds several GB of VRAM, which is why
-// this is an explicit action rather than starting at login.
-func StartLocalLLMService(ctx context.Context) error {
-	if LocalLLMHealthy() {
-		return nil
-	}
-
-	if qwen := localQwenCLI(); qwen != "" {
-		out, err := exec.CommandContext(ctx, qwen, "start").CombinedOutput()
-		if err == nil && LocalLLMHealthy() {
-			return nil
-		}
-		if ctx.Err() != nil {
-			return fmt.Errorf("starting the local AI service timed out: %w", ctx.Err())
-		}
-		if err != nil {
-			return fmt.Errorf("could not start the local AI service: %v%s", err, commandDetail(out))
-		}
-		return fmt.Errorf("the local AI service did not become ready%s", commandDetail(out))
-	}
-
-	out, err := exec.CommandContext(ctx, "systemctl", "--user", "start", localLLMService).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("could not start the local AI service: %v%s", err, commandDetail(out))
-	}
-
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		if LocalLLMHealthy() {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("starting the local AI service timed out: %w", ctx.Err())
-		case <-ticker.C:
-		}
-	}
-}
-
-// StopLocalLLMService shuts the server down and releases its VRAM.
-func StopLocalLLMService(ctx context.Context) error {
-	if qwen := localQwenCLI(); qwen != "" {
-		out, err := exec.CommandContext(ctx, qwen, "stop").CombinedOutput()
-		if err == nil {
-			return nil
-		}
-		if ctx.Err() != nil {
-			return fmt.Errorf("stopping the local AI service timed out: %w", ctx.Err())
-		}
-		if strings.TrimSpace(string(out)) != "" {
-			return fmt.Errorf("could not stop the local AI service: %v%s", err, commandDetail(out))
-		}
-	}
-
-	out, err := exec.CommandContext(ctx, "systemctl", "--user", "stop", localLLMService).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("could not stop the local AI service: %v%s", err, commandDetail(out))
-	}
-	return nil
-}
-
-func commandDetail(out []byte) string {
-	detail := strings.TrimSpace(string(out))
-	if detail == "" {
-		return ""
-	}
-	if runes := []rune(detail); len(runes) > 500 {
-		detail = string(runes[:500]) + "..."
-	}
-	return ": " + detail
 }
 
 // stripCodeFences removes a wrapping Markdown code fence, which models

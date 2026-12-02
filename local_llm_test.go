@@ -124,12 +124,6 @@ func TestLiveSummaryTextHidesTitleHeading(t *testing.T) {
 	}
 }
 
-func TestLocalQwenProfileUses9b(t *testing.T) {
-	if DefaultLocalLLMModel != "Qwen3.5-9B" {
-		t.Fatalf("DefaultLocalLLMModel = %q, want the 9B model", DefaultLocalLLMModel)
-	}
-}
-
 func TestStripCodeFences(t *testing.T) {
 	wrapped := "```markdown\n## Title\nSummary\n```"
 	got := stripCodeFences(wrapped)
