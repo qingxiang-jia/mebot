@@ -51,42 +51,25 @@ func appleInk(t *ui.Theme, name string) ui.Color {
 // opaque charcoal in the dark. The library's Popover theme carries it.
 func menuFace(t *ui.Theme) ui.Color { return apple.Popover(t).Background }
 
-// A macOS popover is rounded 12 points; apple.RadiusPopover is a menu's 6.
-const popoverRadius = 12
-
-// menuPanel is the opaque menu material macOS uses, rather than the window
-// chrome the theme's background would put behind a popup. The panel has no
-// inset stroke in the light appearance: a menu floats on its fill and
-// shadow, not inside a white frame. The dark appearance keeps the one
-// hairline that separates it from the window behind it.
-func menuPanel(t *ui.Theme) func(ui.Element) {
-	return panelFace(t, apple.RadiusPopover, true)
-}
-
-// popoverPanel is the same surface with a popover's 12-point corner, for a
-// panel that is not a menu, as the typography popover.
-func popoverPanel(t *ui.Theme) func(ui.Element) {
-	return panelFace(t, popoverRadius, true)
-}
+// Menus and popovers float on Liquid Glass, as macOS 26 draws them: the
+// kit's GlassPanel for a menu and its Popover for a panel.
 
 // explanationPanel is the docked explanation's surface: the HIG menu
-// material with a popover's corner, but flat, since it sits in the pane's
-// flow and a shadow below it would be cut off by the window's edge.
+// material with a popover's corner, but opaque and flat, since it sits in
+// the pane's flow, where a shadow below it would be cut off by the
+// window's edge.
 func explanationPanel(t *ui.Theme) func(ui.Element) {
-	return panelFace(t, popoverRadius, false)
-}
-
-func panelFace(t *ui.Theme, radius float32, shadow bool) func(ui.Element) {
 	return func(panel ui.Element) {
-		panel.Background(menuFace(t)).Radius(radius).BorderWidth(0).NoShadow()
-		if shadow {
-			panel.Shadow(0, 10, 28, 0, ui.RGBA(0, 0, 0, 0.22))
-		}
+		panel.Background(menuFace(t)).Radius(apple.RadiusPopover).BorderWidth(0).NoShadow()
 		if t.Dark {
 			panel.Border(1, ui.RGBA(255, 255, 255, 0.12))
 		}
 	}
 }
+
+// capsule is the corner that makes a control of the regular height a
+// capsule, as macOS 26 shapes its buttons.
+const capsule = apple.ControlHeight / 2
 
 func hairline(c *ui.Context, t *ui.Theme) {
 	ui.Row(c).FillWidth().Height(1).Shrink(0).Background(t.Border)
@@ -119,13 +102,9 @@ func (a *App) View(c *ui.Context) {
 		ui.Split(c, &a.SidebarWidth, func() {
 			a.renderArticleSidebar(c)
 		}, func() {
-			right := ui.Column(c).Fill()
-			right.Children(func() {
-				a.renderToolbar(c)
-				hairline(c, t)
-				// Grow, not Fill: the toolbar and its hairline are siblings,
-				// so a 100% height here would run the reader panes past the
-				// window's bottom edge.
+			// The toolbar is a uniform bar of the reader's face, as macOS
+			// 27 draws one, with no rule between them.
+			kit.ToolbarArea(c, t, a.win, a.toolbarOpts(c), func() {
 				ui.SplitPercent(c, &a.ReaderPercent, func() {
 					a.renderFullTextColumn(c)
 				}, func() {
@@ -141,39 +120,48 @@ func (a *App) View(c *ui.Context) {
 // ---------------------------------------------------------------------
 // Unified toolbar.
 
+func (a *App) toolbarOpts(c *ui.Context) kit.ToolbarOpts {
+	return kit.ToolbarOpts{
+		Style:    kit.Compact,
+		Leading:  func() { a.projectMenuButton(c) },
+		Trailing: func() { a.toolbarItems(c) },
+	}
+}
+
+// renderToolbar is the toolbar alone, for the tests.
 func (a *App) renderToolbar(c *ui.Context) {
+	kit.Toolbar(c, c.Theme(), a.win, a.toolbarOpts(c))
+}
+
+// toolbarItems are the toolbar's trailing items, grouped on capsules of
+// glass by function, as the HIG groups them: the local model's state, the
+// ways in and out, and the rest.
+func (a *App) toolbarItems(c *ui.Context) {
 	t := c.Theme()
-	bar := ui.Row(c).Height(apple.ToolbarCompact).Shrink(0).
-		Padding(0, apple.SpaceXL).Gap(apple.Space).AlignItems(ui.Center).
-		DragWindow().Background(appleInk(t, "Chrome"))
-	bar.Children(func() {
-		a.projectMenuButton(c)
-		ui.Row(c).Grow(1)
+	if a.LastSaveError != "" {
+		ui.Text(c, "Save Failed").FontSize(apple.FontSubheadline).
+			TextColor(t.Danger).Tooltip("Could not save: " + a.LastSaveError)
+	} else if a.SettingsError != "" {
+		ui.Text(c, "Settings Not Saved").FontSize(apple.FontSubheadline).
+			TextColor(t.Danger).Tooltip("Could not save settings: " + a.SettingsError)
+	} else if a.IsDirty {
+		ui.Text(c, "Saving…").FontSize(apple.FontSubheadline).TextColor(t.Accent)
+	} else if a.LastSavedAt != "" {
+		ui.Text(c, "Saved "+a.LastSavedAt).FontSize(apple.FontSubheadline).
+			TextColor(t.TextMuted)
+	}
 
-		if a.LastSaveError != "" {
-			ui.Text(c, "Save Failed").FontSize(apple.FontSubheadline).
-				TextColor(t.Danger).Tooltip("Could not save: " + a.LastSaveError)
-		} else if a.SettingsError != "" {
-			ui.Text(c, "Settings Not Saved").FontSize(apple.FontSubheadline).
-				TextColor(t.Danger).Tooltip("Could not save settings: " + a.SettingsError)
-		} else if a.IsDirty {
-			ui.Text(c, "Saving…").FontSize(apple.FontSubheadline).TextColor(t.Accent)
-		} else if a.LastSavedAt != "" {
-			ui.Text(c, "Saved "+a.LastSavedAt).FontSize(apple.FontSubheadline).
-				TextColor(t.TextMuted)
-		}
-
-		a.renderLocalLLMButton(c)
+	kit.ToolbarGroup(c, func() { a.renderLocalLLMButton(c) })
+	kit.ToolbarGroup(c, func() {
 		a.importMenuButton(c)
 		if toolbarButton(c, "export", "Export", iconShare) {
 			a.ExportError = ""
 			a.ShowExportModal = true
 		}
-		a.moreMenuButton(c)
 	})
-	if bar.WindowDoubleClicked() && a.win != nil {
-		a.win.ToggleMaximize()
-	}
+	kit.ToolbarGroup(c, func() {
+		kit.ToolbarMenuButton(c, "more", "More", "More", iconMore, a.buildAppMenu)
+	})
 }
 
 // projectMenuButton is the project switcher in the toolbar's leading edge.
@@ -181,12 +169,8 @@ func (a *App) renderToolbar(c *ui.Context) {
 // first, then the commands that change them.
 func (a *App) projectMenuButton(c *ui.Context) {
 	t := c.Theme()
-	b := ui.ButtonBase(c.Key("project-switcher")).Label("Project").Tooltip("Switch Project").
-		Height(apple.ControlHeight).Padding(0, apple.Space).Shrink(0).
-		Gap(apple.SpaceXS).AlignItems(ui.Center).Radius(t.Radius)
-	if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
+	b := kit.ToolbarItem(c, "project-switcher", "Project").Tooltip("Switch Project").
+		Padding(0, apple.Space).Gap(apple.SpaceXS)
 	b.Children(func() {
 		ui.Icon(c, iconFolder).FontSize(14).TextColor(t.TextMuted)
 		title := a.ActiveProject
@@ -198,7 +182,7 @@ func (a *App) projectMenuButton(c *ui.Context) {
 		ui.Icon(c, iconChevron).FontSize(9).TextColor(t.TextMuted)
 	})
 	b.PopoverMenuButton(a.buildProjectMenu, ui.PopoverMenuButtonOptions{
-		At: ui.AnchorBottomStart, Self: ui.AnchorTopStart, Panel: menuPanel(t),
+		At: ui.AnchorBottomStart, Self: ui.AnchorTopStart, Panel: kit.GlassPanel(c),
 	})
 }
 
@@ -228,9 +212,9 @@ func (a *App) buildProjectMenu(m *ui.Menu) {
 	}
 }
 
+// toolbarButton is a toolbar item showing a symbol beside its label.
 func toolbarButton(c *ui.Context, key, label string, icon *ui.SVG) bool {
-	b := ui.Button(c.Key(key), "").Height(apple.ControlHeight).
-		Padding(0, 10).Shrink(0).Gap(6)
+	b := kit.ToolbarItem(c, key, label).Padding(0, apple.SpaceL).Gap(6)
 	b.Children(func() {
 		if icon != nil {
 			ui.Icon(c, icon).FontSize(14)
@@ -258,8 +242,7 @@ func (a *App) renderLocalLLMButton(c *ui.Context) {
 		label = "Checking…"
 	}
 
-	button := ui.Button(c.Key("llm"), "").Tooltip(tip).
-		Height(apple.ControlHeight).Padding(0, 10).Shrink(0).Gap(6).AlignItems(ui.Center)
+	button := kit.ToolbarItem(c, "llm", label).Tooltip(tip).Padding(0, apple.SpaceL).Gap(6)
 	button.Children(func() {
 		ui.Row(c).Width(8).Height(8).Radius(4).Background(color)
 		ui.Text(c, label).FontSize(apple.FontBody).SingleLine()
@@ -271,15 +254,14 @@ func (a *App) renderLocalLLMButton(c *ui.Context) {
 
 func (a *App) importMenuButton(c *ui.Context) {
 	t := c.Theme()
-	b := ui.ButtonBase(c.Key("import")).Label("Import").Height(apple.ControlHeight).
-		Padding(0, 10).Shrink(0).Gap(6).AlignItems(ui.Center)
+	b := kit.ToolbarItem(c, "import", "Import").Padding(0, apple.SpaceL).Gap(6)
 	b.Children(func() {
 		ui.Icon(c, iconInbox).FontSize(14).TextColor(t.Text)
 		ui.Text(c, "Import").FontSize(apple.FontBody).SingleLine()
 		ui.Icon(c, iconChevron).FontSize(9).TextColor(t.TextMuted)
 	})
 	b.PopoverMenuButton(a.buildImportMenu, ui.PopoverMenuButtonOptions{
-		At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd, Panel: menuPanel(t),
+		At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd, Panel: kit.GlassPanel(c),
 	})
 }
 
@@ -294,19 +276,6 @@ func (a *App) buildImportMenu(m *ui.Menu) {
 	if m.Item("Match Pasted Summaries…").Chosen() {
 		a.OpenBatchSummaryModal()
 	}
-}
-
-func (a *App) moreMenuButton(c *ui.Context) {
-	t := c.Theme()
-	b := ui.ButtonBase(c.Key("more")).Label("More").Tooltip("More").
-		Width(apple.ControlHeight).Height(apple.ControlHeight).Padding(0).Shrink(0).
-		Justify(ui.Center).AlignItems(ui.Center)
-	b.Children(func() {
-		ui.Icon(c, iconMore).FontSize(kit.IconSize).TextColor(t.Text)
-	})
-	b.PopoverMenuButton(a.buildAppMenu, ui.PopoverMenuButtonOptions{
-		At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd, Panel: menuPanel(t),
-	})
 }
 
 func (a *App) buildAppMenu(m *ui.Menu) {
@@ -327,18 +296,7 @@ func (a *App) buildAppMenu(m *ui.Menu) {
 // is chosen from the toolbar, so the sidebar holds only content.
 func (a *App) renderArticleSidebar(c *ui.Context) {
 	t := c.Theme()
-	side := ui.Column(c).Fill().Background(appleInk(t, "Sidebar")).Clip()
-	side.Children(func() {
-		head := ui.Row(c).FillWidth().Height(apple.ToolbarCompact).Shrink(0).
-			Padding(0, 0, 0, apple.LightMargin).Gap(apple.SpaceL).
-			AlignItems(ui.Center).DragWindow()
-		head.Children(func() {
-			kit.TrafficLights(c, t, a.win, false)
-		})
-		if head.WindowDoubleClicked() && a.win != nil {
-			a.win.ToggleMaximize()
-		}
-
+	kit.Sidebar(c, t, a.win, a.SidebarWidth, kit.Compact, nil, func() {
 		title := ui.Row(c).FillWidth().Height(28).Shrink(0).
 			Padding(0, apple.Space2X).Gap(apple.Space).AlignItems(ui.Center)
 		title.Children(func() {
@@ -374,7 +332,7 @@ func (a *App) renderArticleSidebar(c *ui.Context) {
 				chosen := r.Selected()
 				row := ui.Row(r.Context).FillWidth().MinHeight(44).
 					Padding(apple.Space, apple.SpaceL).AlignItems(ui.Center)
-				row.PopoverMenu(a.buildArticleMenu)
+				row.PopoverMenu(a.buildArticleMenu, ui.PopoverMenuOptions{Panel: kit.GlassPanel(c)})
 				if active && !chosen {
 					// The list paints the multi-selection, but an article
 					// chosen at startup has not been through a click yet.
@@ -454,7 +412,7 @@ func (a *App) renderFullTextColumn(c *ui.Context) {
 func (a *App) typographyButton(c *ui.Context) {
 	t := c.Theme()
 	b := ui.ButtonBase(c.Key("typography")).Label("Typography").Tooltip("Font and Size").
-		Height(24).Padding(0, 7).Shrink(0).Radius(t.Radius).
+		Height(24).Padding(0, 7).Shrink(0).Radius(12).
 		Justify(ui.Center).AlignItems(ui.Center)
 	if b.Hovered() {
 		b.Background(t.SurfaceHover)
@@ -469,9 +427,8 @@ func (a *App) typographyButton(c *ui.Context) {
 			a.TypographyJustOpened = true
 		}
 	}
-	ui.PopoverBase(c, b, &a.TypographyOpen, func(panel ui.Element) {
-		panel.Width(300).Padding(apple.SpaceL).Gap(apple.SpaceL)
-		popoverPanel(t)(panel)
+	kit.Popover(c, b, &a.TypographyOpen, func() {
+		panel := ui.Column(c).Width(300 - 2*apple.Space).Padding(apple.SpaceXS).Gap(apple.SpaceL)
 		panel.Children(func() {
 			ui.Text(c, "Reading Type").FontSize(apple.FontHeadline).Bold().
 				TextColor(t.Text)
@@ -507,7 +464,7 @@ func (a *App) fontSizeMenuButton(c *ui.Context) {
 	b := ui.ButtonBase(c.Key("font-size")).Label("Font Size").
 		Width(88).Height(apple.ControlHeight).Padding(0, apple.Space).
 		Shrink(0).Justify(ui.SpaceBetween).AlignItems(ui.Center).
-		Background(t.Surface).Border(1, t.Border).Radius(t.Radius)
+		Background(t.Surface).Border(1, t.Border).Radius(capsule)
 	b.Children(func() {
 		ui.Text(c, a.SelectedFontSize).FontSize(apple.FontBody).TextColor(t.Text)
 		ui.Icon(c, iconChevron).FontSize(9).TextColor(t.TextMuted)
@@ -521,7 +478,7 @@ func (a *App) fontSizeMenuButton(c *ui.Context) {
 			}
 		}
 	}, ui.PopoverMenuButtonOptions{
-		At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd, Panel: menuPanel(t),
+		At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd, Panel: kit.GlassPanel(c),
 	})
 }
 
@@ -562,7 +519,7 @@ func (a *App) renderSummaryColumn(c *ui.Context) {
 				ai := ui.Button(c.Key("ai-summary"), "").Tooltip(aiTip).
 					Disabled(a.LocalLLMPhase != "ready" || current == nil).
 					Height(apple.ControlHeight).Padding(0, 10).Shrink(0).Gap(6).
-					Background(appleInk(t, "BlueTint")).Radius(t.Radius)
+					Background(appleInk(t, "BlueTint")).Radius(capsule)
 				ai.Children(func() {
 					ui.Icon(c, iconSparkle).FontSize(13).TextColor(t.Accent)
 					ui.Text(c, "AI Summary").FontSize(apple.FontBody).SingleLine().
@@ -628,7 +585,7 @@ func (a *App) renderSummaryColumn(c *ui.Context) {
 					if m.Item("Copy Summary as Markdown").Chosen() {
 						writeClipboardText(current.Summary)
 					}
-				})
+				}, ui.PopoverMenuOptions{Panel: kit.GlassPanel(c)})
 				box.Children(func() {
 					body := ui.Column(c).FillWidth().Padding(apple.Space2X, 26)
 					body.Children(func() {
@@ -695,7 +652,7 @@ func (a *App) renderModals(c *ui.Context) {
 func (a *App) sheet(c *ui.Context, open *bool, width float32, build func(t *ui.Theme)) {
 	t := c.Theme()
 	ui.Themed(c, apple.Alert(t)).Children(func() {
-		ui.Modal(c, open, func() {
+		kit.Sheet(c, open, func() {
 			ui.Column(c).Width(width).Gap(apple.SpaceL).Children(func() {
 				build(t)
 			})
@@ -734,7 +691,7 @@ func (a *App) sheetFooter(c *ui.Context, t *ui.Theme, cancelLabel string, cancel
 		}
 		if danger {
 			b := ui.Button(c.Key("sheet-primary"), primaryLabel).
-				Height(apple.ControlHeight).Padding(0, 14).Shrink(0).AutoFocus()
+				Height(apple.ControlHeight).Padding(0, 14).Shrink(0).Radius(capsule).AutoFocus()
 			b.TextColor(t.Danger)
 			if b.Clicked() {
 				primary()
@@ -883,8 +840,8 @@ func (a *App) batchSummarySheet(c *ui.Context) {
 						row.Children(func() {
 							ui.Text(c, "Assign to:").FontSize(apple.FontSubheadline).
 								TextColor(t.TextMuted)
-							ui.Select(c.Key(fmt.Sprintf("assignSel_%d", i)),
-								&item.SelectedOption, a.UnmatchedOptions).Grow(1)
+							kit.Select(c, fmt.Sprintf("assignSel_%d", i),
+								&item.SelectedOption, a.UnmatchedOptions, 420, "Assign to")
 						})
 					})
 					if i < len(a.ParsedSummaryMatches)-1 {
