@@ -14,6 +14,29 @@ const (
 type ProjectSelectionState struct {
 	ActiveIdx int   `json:"active_idx"`
 	Selected  []int `json:"selected"`
+	// Read lists the articles marked read. ReadTracked tells an empty list
+	// from a project saved before articles could be marked read: those
+	// count every article before the active one as read.
+	Read        []int `json:"read,omitempty"`
+	ReadTracked bool  `json:"read_tracked,omitempty"`
+}
+
+// readIndexes returns the articles of a project with n articles that the
+// saved state counts as read.
+func (st ProjectSelectionState) readIndexes(n int) []int {
+	var idxs []int
+	if !st.ReadTracked {
+		for i := 0; i < st.ActiveIdx && i < n; i++ {
+			idxs = append(idxs, i)
+		}
+		return idxs
+	}
+	for _, i := range st.Read {
+		if i >= 0 && i < n {
+			idxs = append(idxs, i)
+		}
+	}
+	return idxs
 }
 
 type AppSettings struct {

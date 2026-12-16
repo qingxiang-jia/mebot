@@ -348,8 +348,22 @@ func (a *App) renderArticleSidebar(c *ui.Context) {
 					if active || chosen {
 						ink, muted = t.AccentText, t.AccentText
 					}
-					ui.Text(r.Context, a.Articles[i].Title).FontSize(apple.FontBody).
+					// An unread article has a dot before its title, as
+					// Mail marks one; a read one keeps the slot empty so
+					// the titles stay aligned.
+					dot := ui.Row(r.Context).Width(8).Height(8).Radius(4).Shrink(0)
+					if !a.Articles[i].Read {
+						if active || chosen {
+							dot.Background(t.AccentText)
+						} else {
+							dot.Background(t.Accent)
+						}
+					}
+					title := ui.Text(r.Context, a.Articles[i].Title).FontSize(apple.FontBody).
 						MaxLines(2).LineHeight(1.25).TextColor(ink).Grow(1).MinWidth(0)
+					if !a.Articles[i].Read {
+						title.FontWeight(600)
+					}
 					a.renderAIRowBadge(r.Context, a.Articles[i], muted)
 				})
 			})
@@ -402,6 +416,15 @@ func (a *App) renderFullTextColumn(c *ui.Context) {
 		head.Children(func() {
 			ui.Text(c, "Full Text").FontSize(apple.FontHeadline).Bold().TextColor(t.Text)
 			ui.Row(c).Grow(1)
+			if current != nil {
+				label := "Mark as Read"
+				if current.Read {
+					label = "Mark as Unread"
+				}
+				if kit.Button(c, "toggle-read", label) {
+					a.SetArticleRead(current, !current.Read)
+				}
+			}
 			a.typographyButton(c)
 		})
 		hairline(c, t)

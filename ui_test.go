@@ -63,7 +63,7 @@ func rightClickText(t *testing.T, tt *ui.Tester, text string) {
 // the menu of the article under the pointer, choosing it as Finder does.
 func TestArticleMenuActsOnTheRowRightClicked(t *testing.T) {
 	a, view := articleListApp()
-	tt := ui.NewTester(view, 400, 300)
+	tt := ui.NewTester(view, 400, 500)
 
 	rightClickText(t, tt, "Second")
 	if !tt.HasText("Copy Titles") {

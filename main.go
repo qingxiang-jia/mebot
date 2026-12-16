@@ -353,9 +353,17 @@ func (a *App) SaveProjectSelection() {
 	if a.Settings.ProjectStates == nil {
 		a.Settings.ProjectStates = make(map[string]ProjectSelectionState)
 	}
+	var read []int
+	for i, art := range a.Articles {
+		if art.Read {
+			read = append(read, i)
+		}
+	}
 	a.Settings.ProjectStates[a.ActiveProject] = ProjectSelectionState{
-		ActiveIdx: a.ActiveIdx,
-		Selected:  selected,
+		ActiveIdx:   a.ActiveIdx,
+		Selected:    selected,
+		Read:        read,
+		ReadTracked: true,
 	}
 	a.Settings.LastProject = a.ActiveProject
 	a.saveSettings()
@@ -364,6 +372,11 @@ func (a *App) SaveProjectSelection() {
 func (a *App) RestoreProjectSelection(project string) {
 	if a.Settings != nil {
 		if st, ok := a.Settings.ProjectStates[project]; ok {
+			// Mark the articles read before SelectArticle saves the
+			// selection, which would otherwise record them all unread.
+			for _, idx := range st.readIndexes(len(a.Articles)) {
+				a.Articles[idx].Read = true
+			}
 			a.ChosenArticles.Clear()
 			for _, idx := range st.Selected {
 				if idx >= 0 && idx < len(a.Articles) {
@@ -740,6 +753,54 @@ func (a *App) CanCopySummaries() bool {
 	return cur != nil && !IsSummaryEmpty(cur.Summary)
 }
 
+// readTargets are the articles a read or unread command acts on: the chosen
+// ones, or the current one when none is chosen.
+func (a *App) readTargets() []*Article {
+	var targets []*Article
+	for _, idx := range a.chosenArticleIndexes() {
+		targets = append(targets, a.Articles[idx])
+	}
+	if len(targets) == 0 {
+		if cur := a.CurrentArticle(); cur != nil {
+			targets = append(targets, cur)
+		}
+	}
+	return targets
+}
+
+// SetArticlesRead marks the chosen articles, or the current one, read or
+// unread, and keeps the change.
+func (a *App) SetArticlesRead(read bool) {
+	targets := a.readTargets()
+	if len(targets) == 0 {
+		return
+	}
+	for _, art := range targets {
+		art.Read = read
+	}
+	a.SaveProjectSelection()
+}
+
+// SetArticleRead marks one article read or unread, and keeps the change.
+func (a *App) SetArticleRead(art *Article, read bool) {
+	if art == nil || art.Read == read {
+		return
+	}
+	art.Read = read
+	a.SaveProjectSelection()
+}
+
+// canSetArticlesRead reports whether marking the targets read (or unread)
+// would change any of them.
+func (a *App) canSetArticlesRead(read bool) bool {
+	for _, art := range a.readTargets() {
+		if art.Read != read {
+			return true
+		}
+	}
+	return false
+}
+
 // SelectAllArticles chooses every article of the project.
 func (a *App) SelectAllArticles() {
 	for i := range a.Articles {
@@ -771,6 +832,15 @@ func (a *App) buildArticleMenu(m *ui.Menu) {
 	}
 	if m.Item("Copy Summaries").Disabled(!a.CanCopySummaries()).Chosen() {
 		a.CopySelectedSummaries()
+	}
+
+	m.Separator()
+
+	if m.Item("Mark as Read").Disabled(!a.canSetArticlesRead(true)).Chosen() {
+		a.SetArticlesRead(true)
+	}
+	if m.Item("Mark as Unread").Disabled(!a.canSetArticlesRead(false)).Chosen() {
+		a.SetArticlesRead(false)
 	}
 
 	m.Separator()
