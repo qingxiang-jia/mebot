@@ -81,15 +81,25 @@ type App struct {
 	UnmatchedOptions      []string
 	BatchMatchingStep     int
 
-	// Per-article Local AI Summary State
-	AISummaryArticle int // index being summarized, -1 when idle
-	AISummaryRunning bool
-	AISummaryOutput  string
-	AISummaryError   string
-	LocalLLMPhase    string // off, checking, ready
-	localLLMRunID    int
-	aiCancel         context.CancelFunc
-	aiRunID          int
+	// Local AI job state. One job at a time talks to the local LLM: the
+	// summaries of one or more articles, written one after another, or the
+	// fixing of the English left in one summary. See ai_jobs.go.
+	AIJob           string     // "", aiJobSummary or aiJobFixEnglish
+	aiTarget        *Article   // the article being worked on
+	aiQueue         []*Article // the articles still waiting, in order
+	AIJobDone       int
+	AIJobTotal      int
+	AISummaryOutput string // the live text for aiTarget
+	aiErrors        map[*Article]string
+	LocalLLMPhase   string // off, checking, ready
+	localLLMRunID   int
+	aiCancel        context.CancelFunc
+	aiRunID         int
+
+	// Seams for the tests; nil means the real local LLM and a goroutine.
+	aiStream  func(ctx context.Context, prompt string, onText func(string)) (LocalStreamResult, error)
+	aiHealthy func() bool
+	aiGo      func(func())
 
 	// Selection Explanation State. The last selection's explanation lives
 	// in memory only and is shown in the pane where the text was selected.
@@ -170,7 +180,6 @@ func NewApp() *App {
 		ShowNewProjectModal:      false,
 		ShowRenameProjectModal:   false,
 		ShowBatchSummaryModal:    false,
-		AISummaryArticle:         -1,
 		LocalLLMPhase:            "checking",
 		ShowSettingsModal:        false,
 		// The summary's preview shares its selection with the box around
@@ -311,10 +320,8 @@ func (a *App) SelectArticle(newIdx int) {
 		return
 	}
 
-	if a.AISummaryRunning && a.AISummaryArticle != newIdx {
-		a.cancelArticleAISummary()
-	}
-	a.AISummaryError = ""
+	// A running AI job keeps going when another article is chosen: the
+	// list shows which article it is on.
 	a.clearSelectionExplanation()
 
 	if a.LastActiveIdx >= 0 && a.LastActiveIdx < len(a.Articles) && a.LastActiveIdx != newIdx {
@@ -444,7 +451,7 @@ func (a *App) SwitchProject(newProject string) {
 	if newProject == "" {
 		return
 	}
-	a.cancelArticleAISummary()
+	a.cancelAIJob()
 	a.clearSelectionExplanation()
 
 	if a.ActiveProject != "" && a.ActiveProject != newProject && a.IsDirty {
@@ -567,7 +574,7 @@ func (a *App) DeleteActiveProject() {
 	if a.ActiveProject == "" {
 		return
 	}
-	a.cancelArticleAISummary()
+	a.cancelAIJob()
 	a.clearSelectionExplanation()
 
 	target := a.ActiveProject
@@ -608,7 +615,6 @@ func (a *App) DeleteActiveProject() {
 }
 
 func (a *App) ConfirmDeleteChosenArticles() {
-	a.cancelArticleAISummary()
 	a.clearSelectionExplanation()
 
 	// Keep the active article selected when it survives the deletion, even
@@ -624,12 +630,17 @@ func (a *App) ConfirmDeleteChosenArticles() {
 	}
 
 	var remaining []*Article
+	deleted := make(map[*Article]bool)
 	for i, art := range a.Articles {
-		if !toDelete[i] {
+		if toDelete[i] {
+			deleted[art] = true
+		} else {
 			remaining = append(remaining, art)
 		}
 	}
 	a.Articles = remaining
+	// The AI job moves on past the deleted articles; the rest still run.
+	a.dropFromAIJob(deleted)
 
 	next := a.ActiveIdx
 	if active != nil {
@@ -760,6 +771,16 @@ func (a *App) buildArticleMenu(m *ui.Menu) {
 	}
 	if m.Item("Copy Summaries").Disabled(!a.CanCopySummaries()).Chosen() {
 		a.CopySelectedSummaries()
+	}
+
+	m.Separator()
+
+	summarize := "Summarize with AI"
+	if count > 1 {
+		summarize = fmt.Sprintf("Summarize %d Articles with AI", count)
+	}
+	if m.Item(summarize).Disabled(a.LocalLLMPhase != "ready" || a.AIBusy()).Chosen() {
+		a.SummarizeChosenArticles()
 	}
 
 	m.Separator()
@@ -1038,155 +1059,6 @@ func (a *App) RefreshLocalLLMStatus() {
 			})
 		}()
 	})
-}
-
-func (a *App) StartAISummary() {
-	if a.aiCancel != nil {
-		return
-	}
-	target := a.CurrentArticle()
-	if target == nil {
-		return
-	}
-	a.clearSelectionExplanation()
-	if a.LocalLLMPhase != "ready" {
-		a.AISummaryError = "Open the Local LLM app first."
-		return
-	}
-
-	targetIndex := a.ActiveIdx
-	targetTitle := target.Title
-	a.AISummaryArticle = targetIndex
-	a.AISummaryRunning = true
-	a.AISummaryOutput = ""
-	a.AISummaryError = ""
-
-	ctx, cancel := context.WithCancel(context.Background())
-	a.aiCancel = cancel
-	a.aiRunID++
-	runID := a.aiRunID
-
-	prompt := BuildSummaryPrompt(a.Settings.SummaryPrompt, *target)
-	go func() {
-		if !LocalLLMHealthy() {
-			a.updateUI(func() {
-				if a.aiRunID != runID {
-					return
-				}
-				a.aiCancel = nil
-				a.AISummaryArticle = -1
-				a.AISummaryRunning = false
-				a.AISummaryOutput = ""
-				a.AISummaryError = "The Local LLM app is not running. Open it first."
-				a.LocalLLMPhase = "off"
-			})
-			return
-		}
-
-		var answer strings.Builder
-		var lastFlush time.Time
-
-		onText := func(chunk string) {
-			answer.WriteString(chunk)
-			if time.Since(lastFlush) < 100*time.Millisecond {
-				return
-			}
-			lastFlush = time.Now()
-			live := liveSummaryText(answer.String())
-			a.updateUI(func() {
-				if a.aiRunID != runID {
-					return
-				}
-				a.AISummaryOutput = live
-			})
-		}
-
-		result, err := StreamLocalSummary(ctx, prompt, onText)
-		if err != nil {
-			if ctx.Err() == context.Canceled {
-				return
-			}
-			a.updateUI(func() {
-				if a.aiRunID != runID {
-					return
-				}
-				a.aiCancel = nil
-				a.AISummaryArticle = -1
-				a.AISummaryRunning = false
-				a.AISummaryOutput = ""
-				a.AISummaryError = fmt.Sprintf("Could not summarize %q: %s", targetTitle, err)
-			})
-			return
-		}
-
-		summary := summaryFromAnswer(result.Answer)
-		if strings.TrimSpace(summary) == "" {
-			a.updateUI(func() {
-				if a.aiRunID != runID {
-					return
-				}
-				a.aiCancel = nil
-				a.AISummaryArticle = -1
-				a.AISummaryRunning = false
-				a.AISummaryOutput = ""
-				a.AISummaryError = fmt.Sprintf("The local LLM returned no summary for %q.", targetTitle)
-			})
-			return
-		}
-
-		a.updateUI(func() {
-			if a.aiRunID != runID {
-				return
-			}
-			a.aiCancel = nil
-			a.AISummaryArticle = -1
-			a.AISummaryRunning = false
-			a.AISummaryOutput = ""
-			a.AISummaryError = ""
-
-			// Only write the summary if this article is still part of the
-			// active project. Switching projects replaces the slice, so a
-			// stale index must not touch the new project's articles.
-			idx := -1
-			for i, article := range a.Articles {
-				if article == target {
-					idx = i
-					break
-				}
-			}
-			if idx < 0 {
-				return
-			}
-
-			target.Summary = summary
-			if a.ActiveIdx == idx {
-				a.initSummaryDoc(summary)
-				a.ShowMarkdownRender = true
-			}
-			a.SaveNow()
-		})
-	}()
-}
-
-func (a *App) cancelAIRequest() {
-	if a.aiCancel != nil {
-		a.aiCancel()
-		a.aiCancel = nil
-	}
-	a.aiRunID++
-}
-
-// cancelArticleAISummary stops an in-flight per-article summary. Any partial
-// text is discarded and the article keeps its previous summary.
-func (a *App) cancelArticleAISummary() {
-	wasRunning := a.aiCancel != nil || a.AISummaryRunning
-	a.cancelAIRequest()
-	if !wasRunning {
-		return
-	}
-	a.AISummaryArticle = -1
-	a.AISummaryRunning = false
-	a.AISummaryOutput = ""
 }
 
 // ---------------- Settings ----------------

@@ -309,6 +309,10 @@ func (a *App) renderArticleSidebar(c *ui.Context) {
 			}
 		})
 
+		if a.AIBusy() {
+			a.renderAIJobStatus(c)
+		}
+
 		if len(a.Articles) == 0 {
 			empty := ui.Column(c).Grow(1).FillWidth().Padding(apple.Space2X).
 				Justify(ui.Center).AlignItems(ui.Center).Gap(apple.Space)
@@ -338,17 +342,50 @@ func (a *App) renderArticleSidebar(c *ui.Context) {
 					// chosen at startup has not been through a click yet.
 					row.Background(t.Accent).Radius(t.Radius)
 				}
+				row.Gap(apple.Space)
 				row.Children(func() {
-					ink := t.Text
+					ink, muted := t.Text, t.TextMuted
 					if active || chosen {
-						ink = t.AccentText
+						ink, muted = t.AccentText, t.AccentText
 					}
 					ui.Text(r.Context, a.Articles[i].Title).FontSize(apple.FontBody).
-						MaxLines(2).LineHeight(1.25).TextColor(ink)
+						MaxLines(2).LineHeight(1.25).TextColor(ink).Grow(1).MinWidth(0)
+					a.renderAIRowBadge(r.Context, a.Articles[i], muted)
 				})
 			})
 		})
 	})
+}
+
+// renderAIJobStatus is the running AI job under the list's title: what it
+// does, how far it has come, and a way to stop it.
+func (a *App) renderAIJobStatus(c *ui.Context) {
+	t := c.Theme()
+	bar := ui.Row(c).FillWidth().Height(32).Shrink(0).
+		Padding(0, apple.Space2X).Gap(apple.Space).AlignItems(ui.Center)
+	bar.Children(func() {
+		ui.Spinner(c)
+		ui.Text(c, a.AIJobStatus()).FontSize(apple.FontSubheadline).
+			TextColor(t.TextMuted).SingleLine().Grow(1).MinWidth(0)
+		if kit.Button(c, "stop-ai-job", "Stop") {
+			a.cancelAIJob()
+		}
+	})
+}
+
+// renderAIRowBadge marks an article the AI job is on, waits for, or failed.
+func (a *App) renderAIRowBadge(c *ui.Context, art *Article, muted ui.Color) {
+	t := c.Theme()
+	switch {
+	case a.AIWorkingOn(art):
+		ui.Spinner(c).Shrink(0)
+	case a.AIQueued(art):
+		ui.Text(c, "Waiting").FontSize(apple.FontFootnote).TextColor(muted).
+			SingleLine().Shrink(0)
+	case a.AIError(art) != "":
+		ui.Row(c).Width(8).Height(8).Radius(4).Shrink(0).Background(t.Danger).
+			Tooltip(a.AIError(art))
+	}
 }
 
 // ---------------------------------------------------------------------
@@ -488,7 +525,9 @@ func (a *App) fontSizeMenuButton(c *ui.Context) {
 func (a *App) renderSummaryColumn(c *ui.Context) {
 	t := c.Theme()
 	current := a.CurrentArticle()
-	running := a.AISummaryRunning && current != nil && a.AISummaryArticle == a.ActiveIdx
+	running := a.AIWorkingOn(current)
+	busy := a.AIBusy()
+	llmReady := a.LocalLLMPhase == "ready"
 
 	col := ui.Column(c).Fill().Background(appleInk(t, "Content")).Clip()
 	col.Children(func() {
@@ -506,34 +545,51 @@ func (a *App) renderSummaryColumn(c *ui.Context) {
 			kit.Switch(c, &a.ShowMarkdownRender).Label("Preview")
 
 			if running {
+				// Cancel stops the whole job, the articles waiting included.
 				if kit.Button(c, "cancel-ai", "Cancel") {
-					a.cancelArticleAISummary()
+					a.cancelAIJob()
 				}
-			} else {
-				aiTip := "Generate a summary for this article with Local AI"
-				if a.LocalLLMPhase != "ready" {
-					aiTip = "Open the Local LLM app to generate summaries"
-				} else if current == nil {
-					aiTip = "Select an article to summarize"
-				}
-				ai := ui.Button(c.Key("ai-summary"), "").Tooltip(aiTip).
-					Disabled(a.LocalLLMPhase != "ready" || current == nil).
-					Height(apple.ControlHeight).Padding(0, 10).Shrink(0).Gap(6).
-					Background(appleInk(t, "BlueTint")).Radius(capsule)
-				ai.Children(func() {
-					ui.Icon(c, iconSparkle).FontSize(13).TextColor(t.Accent)
-					ui.Text(c, "AI Summary").FontSize(apple.FontBody).SingleLine().
-						TextColor(t.Accent)
-				})
-				if ai.Clicked() {
-					a.StartAISummary()
-				}
+				return
+			}
+
+			hasEnglish := current != nil && hasLatinLetters(current.Summary)
+			fixTip := "Translate the English words left in this Chinese summary with Local AI"
+			switch {
+			case !llmReady:
+				fixTip = "Open the Local LLM app to fix summaries"
+			case busy:
+				fixTip = "The local LLM is busy with another article"
+			case current == nil:
+				fixTip = "Select an article"
+			case !hasEnglish:
+				fixTip = "This summary has no English words"
+			}
+			fixDisabled := !llmReady || busy || !hasEnglish
+			if aiHeaderButton(c, t, "fix-english", "Fix English", nil, fixTip, fixDisabled) {
+				a.StartFixEnglish()
+			}
+
+			aiTip := "Generate a summary for this article with Local AI"
+			switch {
+			case !llmReady:
+				aiTip = "Open the Local LLM app to generate summaries"
+			case busy:
+				aiTip = "The local LLM is busy with another article"
+			case current == nil:
+				aiTip = "Select an article to summarize"
+			}
+			if aiHeaderButton(c, t, "ai-summary", "AI Summary", iconSparkle, aiTip, !llmReady || busy || current == nil) {
+				a.StartAISummary()
 			}
 		})
 		hairline(c, t)
 
-		if a.AISummaryError != "" {
-			ui.Text(c, a.AISummaryError).FontSize(apple.FontSubheadline).TextColor(t.Danger).
+		if msg := a.AIError(current); msg != "" {
+			ui.Text(c, msg).FontSize(apple.FontSubheadline).TextColor(t.Danger).
+				Padding(apple.Space, apple.SpaceXL)
+		} else if current != nil && a.AIQueued(current) {
+			ui.Text(c, "Waiting for the local LLM to summarize this article.").
+				FontSize(apple.FontSubheadline).TextColor(t.TextMuted).
 				Padding(apple.Space, apple.SpaceXL)
 		}
 
@@ -618,6 +674,21 @@ func (a *App) renderSummaryColumn(c *ui.Context) {
 
 		a.renderSelectionExplanation(c, "summary")
 	})
+}
+
+// aiHeaderButton is a tinted capsule in the summary header that asks the
+// local LLM for something.
+func aiHeaderButton(c *ui.Context, t *ui.Theme, key, label string, icon *ui.SVG, tip string, disabled bool) bool {
+	b := ui.Button(c.Key(key), "").Tooltip(tip).Disabled(disabled).
+		Height(apple.ControlHeight).Padding(0, 10).Shrink(0).Gap(6).
+		Background(appleInk(t, "BlueTint")).Radius(capsule)
+	b.Children(func() {
+		if icon != nil {
+			ui.Icon(c, icon).FontSize(13).TextColor(t.Accent)
+		}
+		ui.Text(c, label).FontSize(apple.FontBody).SingleLine().TextColor(t.Accent)
+	})
+	return b.Clicked()
 }
 
 // ---------------------------------------------------------------------

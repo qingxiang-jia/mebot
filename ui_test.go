@@ -137,14 +137,16 @@ func TestSummaryPreviewMenuIsDrawn(t *testing.T) {
 // TestAISummaryStreamsIntoSummaryPane checks that the live summary for the
 // current article is drawn in the summary column, without a dialog.
 func TestAISummaryStreamsIntoSummaryPane(t *testing.T) {
+	first := &Article{Title: "First"}
 	a := &App{
-		Articles:         []*Article{{Title: "First"}},
-		ActiveIdx:        0,
-		AISummaryArticle: 0,
-		AISummaryRunning: true,
-		AISummaryOutput:  "A live summary is arriving.",
-		LocalLLMPhase:    "ready",
-		mdOpts:           markdown.Options{ShareSelection: true},
+		Articles:        []*Article{first},
+		ActiveIdx:       0,
+		AIJob:           aiJobSummary,
+		aiTarget:        first,
+		AIJobTotal:      1,
+		AISummaryOutput: "A live summary is arriving.",
+		LocalLLMPhase:   "ready",
+		mdOpts:          markdown.Options{ShareSelection: true},
 	}
 	tt := ui.NewTester(func(c *ui.Context) { a.renderSummaryColumn(c) }, 700, 400)
 
@@ -158,8 +160,8 @@ func TestAISummaryStreamsIntoSummaryPane(t *testing.T) {
 	if err := tt.Click("Cancel"); err != nil {
 		t.Fatal(err)
 	}
-	if a.AISummaryArticle != -1 || a.AISummaryRunning || a.AISummaryOutput != "" {
-		t.Fatalf("cancelling left the summary running: article %d, running %v, output %q", a.AISummaryArticle, a.AISummaryRunning, a.AISummaryOutput)
+	if a.AIBusy() || a.aiTarget != nil || a.AISummaryOutput != "" {
+		t.Fatalf("cancelling left the summary running: job %q, output %q", a.AIJob, a.AISummaryOutput)
 	}
 }
 
@@ -169,7 +171,6 @@ func TestAISummaryButtonDisabledWhenLocalLLMOff(t *testing.T) {
 	a := &App{
 		Articles:           []*Article{{Title: "One", Summary: "hello world"}},
 		ActiveIdx:          0,
-		AISummaryArticle:   -1,
 		ShowMarkdownRender: true,
 		LocalLLMPhase:      "off",
 		mdOpts:             markdown.Options{ShareSelection: true},
@@ -180,8 +181,8 @@ func TestAISummaryButtonDisabledWhenLocalLLMOff(t *testing.T) {
 		t.Fatalf("the summary header has no AI Summary button: %q", tt.Texts())
 	}
 	_ = tt.Click("AI Summary")
-	if a.AISummaryError != "" || a.AISummaryArticle != -1 {
-		t.Fatalf("the AI Summary button acted while the local LLM was off: error %q, article %d", a.AISummaryError, a.AISummaryArticle)
+	if a.AIError(a.Articles[0]) != "" || a.AIBusy() {
+		t.Fatalf("the AI Summary button acted while the local LLM was off: error %q, job %q", a.AIError(a.Articles[0]), a.AIJob)
 	}
 }
 
@@ -192,7 +193,6 @@ func TestAISummaryButtonDisabledWhileLocalLLMChecks(t *testing.T) {
 	a := &App{
 		Articles:           []*Article{{Title: "One", Summary: "hello world"}},
 		ActiveIdx:          0,
-		AISummaryArticle:   -1,
 		ShowMarkdownRender: true,
 		LocalLLMPhase:      "checking",
 		mdOpts:             markdown.Options{ShareSelection: true},
@@ -202,11 +202,11 @@ func TestAISummaryButtonDisabledWhileLocalLLMChecks(t *testing.T) {
 	if err := tt.Click("AI Summary"); err != nil {
 		t.Fatal(err)
 	}
-	if a.AISummaryRunning {
+	if a.AIBusy() {
 		t.Fatal("the AI Summary action started while the local LLM status was still being checked")
 	}
-	if a.AISummaryError != "" {
-		t.Fatalf("the AI Summary action ran while checking: %q", a.AISummaryError)
+	if msg := a.AIError(a.Articles[0]); msg != "" {
+		t.Fatalf("the AI Summary action ran while checking: %q", msg)
 	}
 }
 
