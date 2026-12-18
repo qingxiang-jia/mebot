@@ -575,23 +575,6 @@ func (a *App) renderSummaryColumn(c *ui.Context) {
 				return
 			}
 
-			hasEnglish := current != nil && hasLatinLetters(current.Summary)
-			fixTip := "Translate the English words left in this Chinese summary with Local AI"
-			switch {
-			case !llmReady:
-				fixTip = "Open the Local LLM app to fix summaries"
-			case busy:
-				fixTip = "The local LLM is busy with another article"
-			case current == nil:
-				fixTip = "Select an article"
-			case !hasEnglish:
-				fixTip = "This summary has no English words"
-			}
-			fixDisabled := !llmReady || busy || !hasEnglish
-			if aiHeaderButton(c, t, "fix-english", "Fix English", nil, fixTip, fixDisabled) {
-				a.StartFixEnglish()
-			}
-
 			aiTip := "Generate a summary for this article with Local AI"
 			switch {
 			case !llmReady:
@@ -601,7 +584,7 @@ func (a *App) renderSummaryColumn(c *ui.Context) {
 			case current == nil:
 				aiTip = "Select an article to summarize"
 			}
-			if aiHeaderButton(c, t, "ai-summary", "AI Summary", iconSparkle, aiTip, !llmReady || busy || current == nil) {
+			if aiButton(c, t, "ai-summary", "AI Summary", iconSparkle, aiTip, !llmReady || busy || current == nil) {
 				a.StartAISummary()
 			}
 		})
@@ -643,7 +626,7 @@ func (a *App) renderSummaryColumn(c *ui.Context) {
 		a.mdOpts.Theme.FontSize = a.CurrentFontSize()
 		a.mdOpts.Theme.LinkWeight = 500
 
-		if running {
+		if running && a.AIJob == aiJobSummary {
 			scrollPane(c, func() {
 				body := ui.Column(c).FillWidth().Padding(apple.Space2X, 26)
 				body.Children(func() {
@@ -658,7 +641,7 @@ func (a *App) renderSummaryColumn(c *ui.Context) {
 			})
 		} else if a.ShowMarkdownRender {
 			scrollPane(c, func() {
-				box := ui.Column(c).Selectable().PopoverMenu(func(m *ui.Menu) {
+				box := ui.Column(c.Key(fmt.Sprintf("summary-preview-%d", a.summaryRevision))).Selectable().PopoverMenu(func(m *ui.Menu) {
 					m.EditItems()
 					m.Separator()
 					if m.Item("Copy Summary as Markdown").Chosen() {
@@ -699,9 +682,8 @@ func (a *App) renderSummaryColumn(c *ui.Context) {
 	})
 }
 
-// aiHeaderButton is a tinted capsule in the summary header that asks the
-// local LLM for something.
-func aiHeaderButton(c *ui.Context, t *ui.Theme, key, label string, icon *ui.SVG, tip string, disabled bool) bool {
+// aiButton is a tinted capsule that asks the local LLM for something.
+func aiButton(c *ui.Context, t *ui.Theme, key, label string, icon *ui.SVG, tip string, disabled bool) bool {
 	b := ui.Button(c.Key(key), "").Tooltip(tip).Disabled(disabled).
 		Height(apple.ControlHeight).Padding(0, 10).Shrink(0).Gap(6).
 		Background(appleInk(t, "BlueTint")).Radius(capsule)

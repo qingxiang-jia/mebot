@@ -158,11 +158,13 @@ func sentenceEnd(runes []rune, i int, r rune) bool {
 	return false
 }
 
-// observeSelection notices the selection in a pane and starts an explanation
-// once the selection settles. It is called while the pane builds, so the
+// observeSelection notices the selection in a pane. In the full text, it
+// starts an explanation once the selection settles; in the summary, the
+// card asks what to do with it. It is called while the pane builds, so the
 // card below it sees the new state in the same frame.
 func (a *App) observeSelection(box ui.Element, source string) {
-	selected, sentence := selectedTextAndSentence(box.SelectedTexts())
+	parts := box.SelectedTexts()
+	selected, sentence := selectedTextAndSentence(parts)
 	if selected == "" {
 		if a.SelectionSource == source {
 			a.clearSelectionExplanation()
@@ -172,6 +174,8 @@ func (a *App) observeSelection(box ui.Element, source string) {
 
 	key := source + "\x00" + sentence + "\x00" + selected
 	if key == a.selectionKey {
+		a.selectionParts = parts
+		a.selectionDragging = box.Selecting()
 		a.maybeStartSelectionExplanation()
 		return
 	}
@@ -181,11 +185,13 @@ func (a *App) observeSelection(box ui.Element, source string) {
 	a.SelectionSentence = sentence
 	a.SelectionSource = source
 	a.selectionKey = key
+	a.selectionParts = parts
+	a.selectionDragging = box.Selecting()
 	a.maybeStartSelectionExplanation()
 }
 
 func (a *App) maybeStartSelectionExplanation() {
-	if a.selectionKey == "" || a.SelectionClosed || a.LocalLLMPhase != "ready" || a.SelectionRunning ||
+	if a.SelectionSource == "summary" || a.selectionKey == "" || a.SelectionClosed || a.LocalLLMPhase != "ready" || a.SelectionRunning ||
 		a.selectionExplainedKey == a.selectionKey || a.selectionExplainTimer != nil {
 		return
 	}
@@ -224,8 +230,9 @@ func (a *App) startSelectionExplanation() {
 	a.SelectionExplanation = ""
 
 	prompt := BuildSelectionExplanationPrompt(selected, sentence)
-	go func() {
-		result, err := StreamLocalSummary(ctx, prompt, nil)
+	stream, _, run := a.aiSeams()
+	run(func() {
+		result, err := stream(ctx, prompt, nil)
 
 		a.updateUI(func() {
 			if a.selectionExplainRunID != runID {
@@ -250,7 +257,7 @@ func (a *App) startSelectionExplanation() {
 			}
 			a.SelectionExplanation = answer
 		})
-	}()
+	})
 }
 
 // stopSelectionExplanation stops any pending or running lookup without
@@ -277,6 +284,8 @@ func (a *App) clearSelectionExplanation() {
 	a.SelectionSource = ""
 	a.SelectionClosed = false
 	a.selectionKey = ""
+	a.selectionParts = nil
+	a.selectionDragging = false
 	a.selectionExplainedKey = ""
 }
 
@@ -287,10 +296,15 @@ func (a *App) closeSelectionExplanation() {
 	a.SelectionClosed = true
 }
 
-// renderSelectionExplanation draws the latest answer under the pane where
-// the selection was made. Without a selection, it draws nothing.
+// renderSelectionExplanation draws the card for the selection under the
+// pane where it was made: the latest answer and, in the summary, the
+// buttons that act on the selection. Without a selection, it draws nothing.
 func (a *App) renderSelectionExplanation(c *ui.Context, source string) {
 	if a.SelectionSource != source || a.SelectionText == "" || a.SelectionClosed || a.LocalLLMPhase != "ready" {
+		return
+	}
+	actions := source == "summary"
+	if actions && a.selectionDragging {
 		return
 	}
 	t := c.Theme()
@@ -311,6 +325,10 @@ func (a *App) renderSelectionExplanation(c *ui.Context, source string) {
 					Font(a.CurrentFontFamily()).FontSize(apple.FontSubheadline).
 					TextColor(t.TextMuted).SingleLine().Grow(1)
 
+				if actions {
+					a.selectionActions(c, t)
+				}
+
 				close := ui.ButtonBase(c.Key("close-explanation")).Label("Close explanation").
 					Tooltip("Close explanation").Width(20).Height(20).Padding(0).Shrink(0).
 					Justify(ui.Center).AlignItems(ui.Center).Radius(t.Radius)
@@ -328,20 +346,46 @@ func (a *App) renderSelectionExplanation(c *ui.Context, source string) {
 				return
 			}
 
+			fixing := actions && a.AIJob == aiJobFixEnglish && a.AIWorkingOn(a.CurrentArticle())
 			switch {
+			case fixing:
+				a.selectionProgress(c, t, "Fixing English…")
 			case a.SelectionError != "":
 				ui.Text(c, a.SelectionError).Font(a.CurrentFontFamily()).
 					FontSize(a.CurrentFontSize()).TextColor(t.Danger)
 			case a.SelectionExplanation != "":
 				ui.Text(c, a.SelectionExplanation).Font(a.CurrentFontFamily()).
 					FontSize(a.CurrentFontSize()).LineHeight(1.5).Pretty().TextColor(t.Text)
-			default:
-				ui.Row(c).AlignItems(ui.Center).Gap(apple.Space).Children(func() {
-					ui.Spinner(c)
-					ui.Text(c, "Explaining...").FontSize(a.CurrentFontSize()).
-						TextColor(t.TextMuted)
-				})
+			case !actions || a.SelectionRunning:
+				a.selectionProgress(c, t, "Explaining...")
 			}
 		})
 	})
+}
+
+func (a *App) selectionProgress(c *ui.Context, t *ui.Theme, text string) {
+	ui.Row(c).AlignItems(ui.Center).Gap(apple.Space).Children(func() {
+		ui.Spinner(c)
+		ui.Text(c, text).FontSize(a.CurrentFontSize()).TextColor(t.TextMuted)
+	})
+}
+
+// selectionActions are the buttons for what to do with a selection in the
+// summary's preview.
+func (a *App) selectionActions(c *ui.Context, t *ui.Theme) {
+	if aiButton(c, t, "explain-selection", "Explain", nil,
+		"Explain the selection with Local AI", a.SelectionRunning || a.AIJob == aiJobFixEnglish) {
+		a.startSelectionExplanation()
+	}
+
+	tip := "Translate the English words in the selection into Chinese, in place"
+	switch {
+	case a.AIBusy():
+		tip = "The local LLM is busy"
+	case !a.CanFixEnglish():
+		tip = "The selection has no English words"
+	}
+	if aiButton(c, t, "fix-english", "Fix English", nil, tip, a.AIBusy() || !a.CanFixEnglish()) {
+		a.StartFixEnglish()
+	}
 }

@@ -9,37 +9,13 @@ import (
 
 // The local LLM does one job at a time: the summaries of one or more
 // articles, written one after another, or the fixing of the English left in
-// one summary. While a job runs, no other can start; the article list shows
+// part of one summary (see fix_english.go). While a job runs, no other can start; the article list shows
 // which article it is on and which are still waiting.
 
 const (
 	aiJobSummary    = "summary"
 	aiJobFixEnglish = "fix-english"
 )
-
-// FixEnglishPrompt asks the model to turn the English words a Chinese
-// summary still holds into Chinese, and to change nothing else.
-const FixEnglishPrompt = "The following Markdown text is a summary written in Chinese, but it still contains some English words or phrases. " +
-	"Rewrite it so that it reads as natural Chinese: replace every English word or phrase with its usual Chinese equivalent.\n\n" +
-	"Keep in English only what has no usual Chinese form: names of people, companies and products, widely used acronyms such as AI or GPU, code, file names and URLs. " +
-	"Change nothing else: keep the meaning, the wording, the Markdown formatting and the paragraph breaks exactly as they are.\n\n" +
-	"Reply with the revised text only, with no preamble, notes or code fences."
-
-// BuildFixEnglishPrompt sends the fixing instruction followed by the summary.
-func BuildFixEnglishPrompt(summary string) string {
-	return FixEnglishPrompt + "\n\n" + strings.TrimSpace(summary) + "\n"
-}
-
-// hasLatinLetters reports whether s holds any English letter, which is all
-// the Fix English action can change.
-func hasLatinLetters(s string) bool {
-	for _, r := range s {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
-			return true
-		}
-	}
-	return false
-}
 
 // AIBusy reports whether a job is using the local LLM.
 func (a *App) AIBusy() bool { return a.AIJob != "" }
@@ -91,7 +67,7 @@ func (a *App) AIJobStatus() string {
 // StartAISummary summarizes the current article.
 func (a *App) StartAISummary() {
 	if cur := a.CurrentArticle(); cur != nil {
-		a.startAIJob(aiJobSummary, []*Article{cur})
+		a.startSummaryJob([]*Article{cur})
 	}
 }
 
@@ -107,24 +83,10 @@ func (a *App) SummarizeChosenArticles() {
 			targets = append(targets, cur)
 		}
 	}
-	a.startAIJob(aiJobSummary, targets)
+	a.startSummaryJob(targets)
 }
 
-// StartFixEnglish asks the local LLM to translate the English words left in
-// the current article's summary.
-func (a *App) StartFixEnglish() {
-	cur := a.CurrentArticle()
-	if cur == nil || !hasLatinLetters(cur.Summary) {
-		return
-	}
-	// The summary may have edits the debounced save has not read yet.
-	if a.SummaryDoc != nil && !a.ShowMarkdownRender {
-		cur.Summary = a.currentSummaryMarkdown()
-	}
-	a.startAIJob(aiJobFixEnglish, []*Article{cur})
-}
-
-func (a *App) startAIJob(kind string, targets []*Article) {
+func (a *App) startSummaryJob(targets []*Article) {
 	if a.AIBusy() || len(targets) == 0 {
 		return
 	}
@@ -136,7 +98,7 @@ func (a *App) startAIJob(kind string, targets []*Article) {
 	for _, t := range targets {
 		delete(a.aiErrors, t)
 	}
-	a.AIJob = kind
+	a.AIJob = aiJobSummary
 	a.aiQueue = append([]*Article(nil), targets...)
 	a.AIJobDone = 0
 	a.AIJobTotal = len(targets)
@@ -150,6 +112,26 @@ func (a *App) articleIndex(art *Article) int {
 		}
 	}
 	return -1
+}
+
+// aiSeams returns how to ask the local LLM, how to tell whether it is
+// there, and how to run a request: the real ones unless a test set others.
+func (a *App) aiSeams() (
+	stream func(context.Context, string, func(string)) (LocalStreamResult, error),
+	healthy func() bool,
+	run func(func()),
+) {
+	stream, healthy, run = a.aiStream, a.aiHealthy, a.aiGo
+	if stream == nil {
+		stream = StreamLocalSummary
+	}
+	if healthy == nil {
+		healthy = LocalLLMHealthy
+	}
+	if run == nil {
+		run = func(f func()) { go f() }
+	}
+	return stream, healthy, run
 }
 
 // runNextAIStep starts the next article of the job, or ends the job when
@@ -166,18 +148,12 @@ func (a *App) runNextAIStep() {
 
 	target := a.aiQueue[0]
 	a.aiQueue = a.aiQueue[1:]
-	kind := a.AIJob
 
-	var prompt string
-	if kind == aiJobFixEnglish {
-		prompt = BuildFixEnglishPrompt(target.Summary)
-	} else {
-		instruction := DefaultSummaryPrompt
-		if a.Settings != nil {
-			instruction = a.Settings.SummaryPrompt
-		}
-		prompt = BuildSummaryPrompt(instruction, *target)
+	instruction := DefaultSummaryPrompt
+	if a.Settings != nil {
+		instruction = a.Settings.SummaryPrompt
 	}
+	prompt := BuildSummaryPrompt(instruction, *target)
 
 	a.aiTarget = target
 	a.AISummaryOutput = ""
@@ -186,18 +162,7 @@ func (a *App) runNextAIStep() {
 	a.aiRunID++
 	runID := a.aiRunID
 
-	stream := a.aiStream
-	if stream == nil {
-		stream = StreamLocalSummary
-	}
-	healthy := a.aiHealthy
-	if healthy == nil {
-		healthy = LocalLLMHealthy
-	}
-	run := a.aiGo
-	if run == nil {
-		run = func(f func()) { go f() }
-	}
+	stream, healthy, run := a.aiSeams()
 
 	run(func() {
 		if !healthy() {
@@ -219,7 +184,7 @@ func (a *App) runNextAIStep() {
 				return
 			}
 			lastFlush = time.Now()
-			live := liveAIText(kind, answer.String())
+			live := liveSummaryText(answer.String())
 			a.updateUI(func() {
 				if a.aiRunID != runID {
 					return
@@ -240,53 +205,22 @@ func (a *App) runNextAIStep() {
 				a.finishAIStep(target, "", err, false)
 				return
 			}
-			a.finishAIStep(target, aiResultText(kind, result.Answer), nil, false)
+			a.finishAIStep(target, summaryFromAnswer(result.Answer), nil, false)
 		})
 	})
-}
-
-// liveAIText is the part of a streamed answer worth showing while it
-// arrives.
-func liveAIText(kind, partial string) string {
-	if kind == aiJobFixEnglish {
-		s := strings.TrimLeft(partial, " \t\r\n")
-		if strings.HasPrefix(s, "```") {
-			nl := strings.IndexByte(s, '\n')
-			if nl < 0 {
-				return ""
-			}
-			s = s[nl+1:]
-		}
-		return s
-	}
-	return liveSummaryText(partial)
-}
-
-// aiResultText is the text a finished answer leaves in the summary. A fixed
-// summary keeps its own leading heading, which a fresh summary drops.
-func aiResultText(kind, answer string) string {
-	if kind == aiJobFixEnglish {
-		return stripCodeFences(answer)
-	}
-	return summaryFromAnswer(answer)
 }
 
 // finishAIStep records one article's result and moves the job on. When the
 // local LLM is gone, the rest of the job is dropped.
 func (a *App) finishAIStep(target *Article, text string, err error, abort bool) {
-	kind := a.AIJob
 	a.aiCancel = nil
 	a.aiTarget = nil
 	a.AISummaryOutput = ""
 	a.AIJobDone++
 
-	verb := "summarize"
-	if kind == aiJobFixEnglish {
-		verb = "fix the English in"
-	}
 	switch {
 	case err != nil:
-		a.setAIError(target, fmt.Sprintf("Could not %s this article: %s", verb, err))
+		a.setAIError(target, fmt.Sprintf("Could not summarize this article: %s", err))
 	case strings.TrimSpace(text) == "":
 		a.setAIError(target, "The local LLM returned nothing for this article.")
 	default:

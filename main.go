@@ -83,7 +83,7 @@ type App struct {
 
 	// Local AI job state. One job at a time talks to the local LLM: the
 	// summaries of one or more articles, written one after another, or the
-	// fixing of the English left in one summary. See ai_jobs.go.
+	// fixing of the English in a selected part of one. See ai_jobs.go.
 	AIJob           string     // "", aiJobSummary or aiJobFixEnglish
 	aiTarget        *Article   // the article being worked on
 	aiQueue         []*Article // the articles still waiting, in order
@@ -101,8 +101,10 @@ type App struct {
 	aiHealthy func() bool
 	aiGo      func(func())
 
-	// Selection Explanation State. The last selection's explanation lives
-	// in memory only and is shown in the pane where the text was selected.
+	// Selection State. The card for the last selection is shown in the pane
+	// where the text was selected, and its explanation lives in memory only.
+	// The full text explains a selection by itself; the summary's preview
+	// offers Explain and Fix English instead.
 	SelectionText          string
 	SelectionSentence      string
 	SelectionSource        string // "summary" or "fulltext"
@@ -111,6 +113,9 @@ type App struct {
 	SelectionRunning       bool
 	SelectionClosed        bool
 	selectionKey           string
+	selectionParts         []ui.SelectedText // the selection, by paragraph
+	selectionDragging      bool              // the pointer is still selecting
+	summaryRevision        int               // a new one drops the preview's selection
 	selectionExplainedKey  string
 	selectionExplainTimer  *time.Timer
 	selectionExplainCancel context.CancelFunc

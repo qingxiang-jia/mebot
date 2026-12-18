@@ -111,15 +111,12 @@ func TestAIJobBlocksOtherRequests(t *testing.T) {
 		t.Fatal("choosing another article stopped the job")
 	}
 	a.StartAISummary()
-	a.Articles[2].Summary = "Some English words"
-	a.StartFixEnglish()
 	if a.AIQueued(a.Articles[2]) || a.AIWorkingOn(a.Articles[2]) {
 		t.Fatal("a second request joined the running job")
 	}
 
 	tt := ui.NewTester(func(c *ui.Context) { a.renderSummaryColumn(c) }, 900, 400)
 	_ = tt.Click("AI Summary")
-	_ = tt.Click("Fix English")
 	if a.AIWorkingOn(a.Articles[2]) || a.AIQueued(a.Articles[2]) {
 		t.Fatal("the summary header started a request while the job ran")
 	}
@@ -183,46 +180,6 @@ func TestDeletingArticlesKeepsTheJob(t *testing.T) {
 		if titleOf(p) == "B" {
 			t.Fatal("the deleted article was still summarized")
 		}
-	}
-}
-
-// TestFixEnglishRewritesSummaryKeepingHeading checks that fixing sends the
-// summary, not the article, and keeps the summary's own heading.
-func TestFixEnglishRewritesSummaryKeepingHeading(t *testing.T) {
-	f := &fakeLLM{reply: func(string) (string, error) {
-		return "```markdown\n## 背景\n\n这是一个模型。\n```", nil
-	}}
-	a := jobApp(f, "A")
-	a.Articles[0].Summary = "## 背景\n\n这是一个 model。"
-	a.SelectArticle(0)
-	a.ShowMarkdownRender = true
-
-	a.StartFixEnglish()
-
-	if len(f.prompts) != 1 || !strings.Contains(f.prompts[0], "这是一个 model。") || strings.Contains(f.prompts[0], "Body of A") {
-		t.Fatalf("prompts %q", f.prompts)
-	}
-	if got := a.Articles[0].Summary; got != "## 背景\n\n这是一个模型。" {
-		t.Errorf("summary %q", got)
-	}
-}
-
-// TestFixEnglishDisabledWithoutEnglish checks the button does nothing for a
-// summary with no English letters.
-func TestFixEnglishDisabledWithoutEnglish(t *testing.T) {
-	f := &fakeLLM{reply: func(string) (string, error) { return "x", nil }}
-	a := jobApp(f, "A")
-	a.Articles[0].Summary = "全是中文。"
-	a.SelectArticle(0)
-	a.ShowMarkdownRender = true
-
-	tt := ui.NewTester(func(c *ui.Context) { a.renderSummaryColumn(c) }, 900, 400)
-	if !tt.HasText("Fix English") {
-		t.Fatalf("no Fix English button: %q", tt.Texts())
-	}
-	_ = tt.Click("Fix English")
-	if len(f.prompts) != 0 {
-		t.Fatal("Fix English ran on a summary with no English")
 	}
 }
 
